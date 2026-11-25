@@ -55,6 +55,11 @@ module udma_i2s_top
     output logic                      pad_master_ws_o,
     output logic                      pad_master_ws_oe,
 
+    // MCLK untuk ADC/DAC eksternal (mis. Pmod I2S2 / CS5343 / CS4344).
+    // Diambil dari periph_clk_i = clock yang sama dengan sumber divider SCK/WS
+    // di i2s_clkws_gen, sehingga MCLK selalu sefase dengan SCK/WS.
+    output logic                      pad_mclk_o,
+
     input  logic               [31:0] cfg_data_i,
     input  logic                [4:0] cfg_addr_i,
     input  logic                      cfg_valid_i,
@@ -363,6 +368,10 @@ module udma_i2s_top
         .fifo_tx_data_ready_o       ( s_data_tx_dc_ready     )
 
     );
+
+    // MCLK = clock periferal I2S (sumber yang sama dengan i_clkws_gen.clk_i).
+    // MCLK/LRCK = 128*(clk_div+1) -> clk_div=3 memberi rasio 512.
+    assign pad_mclk_o = periph_clk_i;
 
 endmodule
 
