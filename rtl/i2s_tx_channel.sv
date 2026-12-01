@@ -63,6 +63,15 @@ module i2s_tx_channel (
 
     logic        r_started;
 
+    // Penanda kanal (mode 1 kanal): kanal milik word BERIKUTNYA yang akan
+    // diambil dari FIFO (0 = kiri/WS=0, 1 = kanan/WS=1). Dibalik setiap kali
+    // satu word diambil. Word hanya diambil kalau FIFO valid DAN kanalnya sama
+    // dengan WS slot yang akan dimulai; selain itu slot diisi 0 (diam).
+    // Dengan begitu underrun tidak bisa menggeser/menukar L/R secara permanen,
+    // dan data FIFO tidak pernah dipakai tanpa valid (aman untuk CDC).
+    logic        r_next_ch;
+    logic        s_toggle_ch;
+
     enum logic [1:0] {ST_START,ST_SAMPLE,ST_WAIT,ST_RUNNING} r_state,s_state;
 
     assign s_ws_edge = i2s_ws_i ^ r_ws_sync[0]; 
@@ -71,8 +80,9 @@ module i2s_tx_channel (
     assign s_word_done_pre = r_count_bit == (cfg_wlen_i - 1);
     assign fifo_data_ready_o = s_sample_in;
 
-    assign s_i2s_ch0 = cfg_lsb_first_i ? r_shiftreg_ch0[0] : r_shiftreg_ch0[cfg_wlen_i];
-    assign s_i2s_ch1 = cfg_lsb_first_i ? r_shiftreg_ch1[0] : r_shiftreg_ch1[cfg_wlen_i];
+    // Pin SD = 0 selama belum ST_RUNNING (sebelumnya: MSB word pertama terus-menerus).
+    assign s_i2s_ch0 = (r_state != ST_RUNNING) ? 1'b0 : (cfg_lsb_first_i ? r_shiftreg_ch0[0] : r_shiftreg_ch0[cfg_wlen_i]);
+    assign s_i2s_ch1 = (r_state != ST_RUNNING) ? 1'b0 : (cfg_lsb_first_i ? r_shiftreg_ch1[0] : r_shiftreg_ch1[cfg_wlen_i]);
 
     always_comb begin : proc_SM
         s_sample_in  = 1'b0;
@@ -80,6 +90,7 @@ module i2s_tx_channel (
         s_sample_sr0 = 1'b0;
         s_sample_sr1 = 1'b0;
         s_sample_swd = 1'b0;
+        s_toggle_ch  = 1'b0;
         s_shiftreg_ch0    = r_shiftreg_ch0;
         s_shiftreg_ch1    = r_shiftreg_ch1;
         s_shiftreg_shadow = r_shiftreg_shadow;
@@ -92,7 +103,15 @@ module i2s_tx_channel (
                     s_sample_in    = 1'b1;
                     s_sample_sr0   = 1'b1;
                     s_shiftreg_ch0 = fifo_data_i;
-                    s_state = ST_SAMPLE;
+                    // Mode 1 kanal: cukup 1 word (dulu word ke-2 diambil ke ch1
+                    // lalu tidak pernah dikeluarkan -> hilang).
+                    if(cfg_2ch_i)
+                        s_state = ST_SAMPLE;
+                    else
+                    begin
+                        s_toggle_ch = 1'b1;
+                        s_state     = ST_WAIT;
+                    end
                 end
             end
             ST_SAMPLE:
@@ -107,7 +126,9 @@ module i2s_tx_channel (
             end
             ST_WAIT:
             begin
-                if(s_ws_edge)
+                // Mode 1 kanal: word pertama (kiri) baru dikirim di WS turun
+                // (slot kiri). Dulu: di perubahan WS mana pun.
+                if(s_ws_edge && (cfg_2ch_i || !i2s_ws_i))
                     s_state = ST_RUNNING;
             end
             ST_RUNNING:
@@ -126,12 +147,27 @@ module i2s_tx_channel (
                 end
                 if(s_word_done)
                 begin
-                    s_sample_in = 1'b1;                    
                     if(cfg_2ch_i)
-                        s_shiftreg_ch0 = r_shiftreg_shadow; 
+                    begin
+                        // mode 2 kanal: perilaku asli, tidak diubah
+                        s_sample_in    = 1'b1;
+                        s_shiftreg_ch0 = r_shiftreg_shadow;
+                        s_shiftreg_ch1 = fifo_data_i;
+                    end
                     else
-                        s_shiftreg_ch0 = fifo_data_i; 
-                    s_shiftreg_ch1 = fifo_data_i; 
+                    begin
+                        // Di titik ini WS sudah berganti: i2s_ws_i = kanal slot berikutnya.
+                        // Dulu: fifo_data_i selalu diambil tanpa cek valid -> saat FIFO
+                        // kosong yang keluar data basi dan L/R bisa bergeser.
+                        if(fifo_data_valid_i && (r_next_ch == i2s_ws_i))
+                        begin
+                            s_sample_in    = 1'b1;
+                            s_toggle_ch    = 1'b1;
+                            s_shiftreg_ch0 = fifo_data_i;
+                        end
+                        else
+                            s_shiftreg_ch0 = 32'h0;   // underrun / tunggu slot kanal yang benar
+                    end
                 end
                 else
                 begin
@@ -156,6 +192,14 @@ module i2s_tx_channel (
             r_state <= ST_START;
         else
             r_state <= s_state;
+    end
+
+    always_ff  @(posedge sck_i, negedge rstn_i)
+    begin
+        if (rstn_i == 1'b0)
+            r_next_ch <= 1'b0;          // word pertama di buffer = kiri
+        else if(s_toggle_ch)
+            r_next_ch <= ~r_next_ch;
     end
 
     always_ff  @(posedge sck_i, negedge rstn_i)

@@ -173,10 +173,15 @@ module i2s_rx_channel (
             r_started_dly <= r_started;
             if(s_ws_edge)
             begin
-                if(cfg_en_i)
-                    r_started <= 1'b1;
-                else
+                // Mulai merekam hanya di WS turun (slot kiri), supaya word
+                // pertama di buffer L2 selalu kanal kiri (buff[0] = L).
+                // Dulu: mulai di perubahan WS mana pun -> buff[0] bisa L atau R
+                // tergantung fase WS saat clock nyala.
+                // WS naik saat r_started masih 0: tetap 0 (tunggu WS turun).
+                if(!cfg_en_i)
                     r_started <= 1'b0;
+                else if(!i2s_ws_i)
+                    r_started <= 1'b1;
             end
         end
     end
